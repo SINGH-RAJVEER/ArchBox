@@ -338,6 +338,7 @@ impl App {
 			|| !self.session.log.is_empty()
 			|| self.session.needs_sync()
 			|| self.session.last_error.is_some()
+			|| !self.session.remedies().is_empty()
 		{
 			tabs.push(Tab::Building);
 		}
@@ -648,6 +649,15 @@ pub(crate) mod tests {
 	#[test]
 	fn visible_tabs_include_build_and_queue_only_when_needed() {
 		let mut app = test_app();
+		app.session
+			.engine
+			.manifest_for_mut(Target::NixosSystem)
+			.mission_workaround = true;
+		assert!(app.visible_tabs().contains(&Tab::Building));
+		app.session
+			.engine
+			.manifest_for_mut(Target::NixosSystem)
+			.mission_workaround = false;
 		let identity = app.session.engine.config.identity();
 		app.session
 			.quick

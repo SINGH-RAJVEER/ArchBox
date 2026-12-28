@@ -384,12 +384,25 @@ impl Session {
 		if self.is_building() {
 			return Vec::new();
 		}
-		self.last_failure
+		let mut actions = self
+			.last_failure
 			.as_ref()
 			.map(|failed| {
 				failure::remedies(&self.engine, failed, &self.remedy_context(failed.scope))
 			})
-			.unwrap_or_default()
+			.unwrap_or_default();
+		for scope in [Target::HomeManager, Target::NixosSystem] {
+			if self.engine.manifest_for(scope).mission_workaround
+				&& !self.engine.manifest_for(scope).mission_ambiguous
+				&& self.last_failure.as_ref().is_none_or(|f| f.scope == scope)
+			{
+				actions.push(Remedy::MissionWorkaround {
+					scope,
+					enable: false,
+				});
+			}
+		}
+		actions
 	}
 
 	/// Carries out `remedy`. Allowing a package queues the settings change,
@@ -401,6 +414,7 @@ impl Session {
 			return Err("This recovery action is no longer available.".into());
 		}
 		match remedy {
+			Remedy::MissionWorkaround { scope, enable } => self.mission_workaround(scope, enable),
 			Remedy::Allow { scope, changes } => {
 				self.last_failure = None;
 				Ok(self.enqueue(Op::SetOptions { changes, scope }))
@@ -1070,7 +1084,7 @@ impl Session {
 	}
 
 	/// [`Session::restore`], draining a saved queue only when `drain` is set.
-	fn load_saved(&mut self, drain: bool) -> Restored {
+	pub fn load_saved(&mut self, drain: bool) -> Restored {
 		if !self.persistent {
 			return Restored::Nothing;
 		}
@@ -1276,6 +1290,25 @@ mod tests {
 			hit: hit(attr),
 			scope,
 		}
+	}
+
+	#[test]
+	fn mission_workaround_can_be_removed_without_a_saved_failure() {
+		let dir = temp_dir("mission-removal");
+		let mut app = session(dir.config());
+		let scope = Target::HomeManager;
+		let manifest = app.engine.manifest_for_mut(scope);
+		manifest.add("mission-center");
+		manifest.mission_workaround = true;
+		assert_eq!(
+			app.remedies(),
+			vec![crate::failure::Remedy::MissionWorkaround {
+				scope,
+				enable: false
+			}]
+		);
+		app.engine.manifest_for_mut(scope).remove("mission-center");
+		assert!(app.remedies().is_empty());
 	}
 
 	#[test]

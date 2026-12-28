@@ -43,6 +43,18 @@ NixBox remembers named failures with the nixpkgs revision that produced them. Th
 
 Pins and priorities are written to a generated overrides module for the target, `nixbox-home-overrides.nix` or `nixbox-system-overrides.nix`, which NixBox creates on first use. See [Package overrides](MANAGED_FILES.md#package-overrides).
 
+## Temporary package workarounds
+
+After a matching builder failure, use the recovery controls above and choose **Apply temporary Mission Center** for the affected target. This edits the package entry and starts the normal recovery rebuild, which can activate the configuration. Listing actions makes no package change. Review the current list before choosing a number.
+
+The offer requires a single, unambiguous Mission Center entry on its own line (`pkgs.mission-center` or `mission-center` under `with pkgs;`). The same builder error must identify `mission-center-1.2.0`, Cargo 1.100.x, `magpie/platform-linux/build.rs`, `nvtop-src`, a Git clone and a name resolution failure. A truncated log can leave only the ordinary recovery actions. NixBox does not infer this diagnosis from a package name, a dependency failure or a sandbox error alone.
+
+The override preserves the existing post-patch hook. For version 1.2.0 and Cargo 1.100.x it changes the old native source path from `/../../native` to `/../../../native` in that build script so it can find the staged sources. It skips a missing or already corrected line. It never enables sandbox networking or changes the global package set.
+
+**After updating upstream**, the TUI keeps **Building** available while a workaround is active, even after restarting. Open the same recovery controls, including `nixbox-cli resume --recovery` even after success. Choose **Remove temporary Mission Center** to restore the plain entry and rebuild without the override. Success with the workaround enabled does not establish an upstream fix. A new matching failure can offer the workaround again. Removal recognizes the exact generated expression. If you customize it, review and revert it by hand.
+
+The historical devenv Nix 2.35 fork conflict with libgit2 2.0 has no automated remedy. A build that stopped at Mission Center provides no evidence that devenv still needs a different libgit2. Check its own builder log before considering a scoped dependency change.
+
 ## Fixing a refused package
 
 A fix is a `SetOptions` op for the failed target, so it goes through the same settings module as the package options editor and rebuilds that target. The failed batch was already written to the manifest before its rebuild ran, so the fix does not run the original operations again.

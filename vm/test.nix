@@ -25,6 +25,7 @@ testers.runNixOSTest {
 			# Gives the check a terminal to run the TUI in and read it back
 			# from. Kept out of host.nix, which the interactive VM shares.
 			environment.systemPackages = [ pkgs.tmux ];
+			environment.etc."nixbox-workaround-test".source = ./workaround.sh;
 			# Exercise the Home Manager target with its real module system,
 			# using the version pinned by this test's nixpkgs, entirely offline.
 			environment.etc."nixbox-test-home-manager".source = pkgs.home-manager.src;
@@ -39,7 +40,7 @@ testers.runNixOSTest {
 				};
 			# `hello` lets quick install run `nix profile add` without a
 			# substituter.
-			in [ pkgs.hello (profile [ pkgs.coreutils ]) (profile [ pkgs.coreutils pkgs.git ]) ];
+			in [ pkgs.bash pkgs.gnugrep pkgs.gnused pkgs.hello (profile [ pkgs.coreutils ]) (profile [ pkgs.coreutils pkgs.git ]) ];
 		};
 
 	# Separate guests keep the upgrade profiles out of the CLI and TUI tests.

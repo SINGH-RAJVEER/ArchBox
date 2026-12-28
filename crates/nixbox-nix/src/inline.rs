@@ -798,6 +798,10 @@ fn nesting(text: &str) -> i32 {
 /// Whitespace-separated tokens of `region`, with byte ranges offset by
 /// `base`.
 fn tokens(region: &str, base: usize) -> Vec<(String, (usize, usize))> {
+	if crate::manifest::is_mission_override(region.trim()) {
+		let start = base + region.len() - region.trim_start().len();
+		return vec![(region.trim().into(), (start, start + region.trim().len()))];
+	}
 	let mut out = Vec::new();
 	let mut start = None;
 	for (index, ch) in region
@@ -870,6 +874,9 @@ fn package_entries(doc: &Doc, attr: &str) -> Vec<(String, Entry)> {
 	doc.entries(&list)
 		.into_iter()
 		.filter_map(|entry| {
+			if crate::manifest::is_mission_override(&entry.token) {
+				return Some(("mission-center".into(), entry));
+			}
 			Some((
 				crate::scan::clean_token(&entry.token, list.with_pkgs)?,
 				entry,
@@ -895,11 +902,17 @@ fn flake_entry(entry: &Entry) -> Option<(String, String, String)> {
 /// The packages declared in the target's package list.
 pub(crate) fn load_packages(doc: &Doc, home: bool) -> Manifest {
 	let mode = mode(doc);
+	let entries = package_entries(doc, package_attr(home, mode));
+	let mut mission = entries.iter().filter(|(name, _)| name == "mission-center");
+	let mission_ambiguous = mission
+		.next()
+		.is_some_and(|(_, e)| !e.own_line || mission.next().is_some());
 	Manifest {
-		packages: package_entries(doc, package_attr(home, mode))
-			.into_iter()
-			.map(|(name, _)| name)
-			.collect(),
+		mission_ambiguous,
+		mission_workaround: entries
+			.iter()
+			.any(|(_, e)| crate::manifest::is_mission_override(&e.token)),
+		packages: entries.into_iter().map(|(name, _)| name).collect(),
 		mode,
 	}
 }
@@ -1135,6 +1148,10 @@ fn read_main(path: &Path) -> Result<Doc> {
 }
 
 fn save(doc: &Doc, original: &Doc, path: &Path) -> Result<()> {
+	save_layout(doc, original, path, true)
+}
+
+fn save_layout(doc: &Doc, original: &Doc, path: &Path, regroup: bool) -> Result<()> {
 	if doc != original {
 		ensure!(
 			rnix::Root::parse(&doc.render()).errors().is_empty(),
@@ -1146,7 +1163,7 @@ fn save(doc: &Doc, original: &Doc, path: &Path) -> Result<()> {
 			"{} changed while nixbox was editing it",
 			path.display()
 		);
-		std::fs::write(path, doc.nested())
+		std::fs::write(path, if regroup { doc.nested() } else { doc.render() })
 			.with_context(|| format!("writing {}", path.display()))?;
 	}
 	Ok(())
@@ -1163,8 +1180,9 @@ pub(crate) fn write_packages(
 ) -> Result<()> {
 	let original = read_main(path)?;
 	let mut doc = original.clone();
+	let toggle = load_packages(&original, home).mission_workaround != desired.mission_workaround;
 	edit_packages(&mut doc, home, desired, style)?;
-	save(&doc, &original, path)
+	save_layout(&doc, &original, path, !toggle)
 }
 
 pub(crate) fn edit_packages(
@@ -1177,6 +1195,31 @@ pub(crate) fn edit_packages(
 	switch_mode(doc, home, desired.mode)?;
 	let attr = package_attr(home, desired.mode);
 	let current = package_entries(doc, attr);
+	let mission: Vec<_> = current
+		.iter()
+		.filter(|(name, _)| name == "mission-center")
+		.collect();
+	if desired.packages.contains("mission-center")
+		&& (desired.mission_workaround
+			|| mission
+				.iter()
+				.any(|(_, e)| crate::manifest::is_mission_override(&e.token)))
+	{
+		anyhow::ensure!(
+			mission.len() == 1 && mission[0].1.own_line,
+			"Mission Center needs one dedicated package line"
+		);
+		let entry = &mission[0].1;
+		let replacement = match (entry.token.as_str(), desired.mission_workaround) {
+			("pkgs.mission-center", true) => crate::manifest::MISSION,
+			("mission-center", true) => crate::manifest::BARE_MISSION,
+			(crate::manifest::MISSION, false) => "pkgs.mission-center",
+			(crate::manifest::BARE_MISSION, false) => "mission-center",
+			(token, true) if crate::manifest::is_mission_override(token) => token,
+			_ => anyhow::bail!("Expected a simple Mission Center package entry"),
+		};
+		doc.lines[entry.line].replace_range(entry.range.0..entry.range.1, replacement);
+	}
 	let stale: Vec<&String> = current
 		.iter()
 		.map(|(name, _)| name)
@@ -1187,8 +1230,10 @@ pub(crate) fn edit_packages(
 			.find_list(attr)?
 			.context("the package list disappeared")?;
 		doc.remove_items(attr, |entry| {
-			crate::scan::clean_token(&entry.token, list.with_pkgs)
-				.is_some_and(|name| stale.contains(&&name))
+			(crate::manifest::is_mission_override(&entry.token)
+				&& !desired.packages.contains("mission-center"))
+				|| crate::scan::clean_token(&entry.token, list.with_pkgs)
+					.is_some_and(|name| stale.contains(&&name))
 		})?;
 	}
 	let missing: Vec<&String> = desired
@@ -1673,6 +1718,27 @@ mod tests {
 	impl Drop for TempFile {
 		fn drop(&mut self) {
 			let _ = std::fs::remove_file(&self.0);
+		}
+	}
+
+	#[test]
+	fn mission_workaround_preserves_the_package_line_and_other_settings() {
+		for (name, expression) in [
+			("pkgs.mission-center", crate::manifest::MISSION),
+			("mission-center", crate::manifest::BARE_MISSION),
+		] {
+			let original = HOME.replace("ripgrep", name);
+			let file = TempFile::new("mission", &original);
+			let mut manifest = load_packages(&Doc::read(&file.0).unwrap(), true);
+			manifest.mission_workaround = true;
+			write_packages(&file.0, true, &manifest, &NixFormat::default()).unwrap();
+			assert_eq!(file.read(), original.replace(name, expression));
+			let mut loaded = load_packages(&Doc::read(&file.0).unwrap(), true);
+			assert!(loaded.mission_workaround);
+			assert_eq!(loaded.packages, manifest.packages);
+			loaded.mission_workaround = false;
+			write_packages(&file.0, true, &loaded, &NixFormat::default()).unwrap();
+			assert_eq!(file.read(), original);
 		}
 	}
 
