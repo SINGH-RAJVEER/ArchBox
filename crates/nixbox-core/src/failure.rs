@@ -108,13 +108,20 @@ pub struct RemedyContext {
 /// One way out of a failed rebuild.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Remedy {
+	MissionWorkaround {
+		scope: Target,
+		enable: bool,
+	},
 	/// Set options in nixbox's settings module and rebuild.
 	Allow {
 		scope: Target,
 		changes: Vec<OptionChange>,
 	},
 	/// Rebuild without `package`, then put it back in the manifest.
-	HoldBack { scope: Target, package: String },
+	HoldBack {
+		scope: Target,
+		package: String,
+	},
 	/// Swap a removed package for the one its removal message names.
 	Replace {
 		scope: Target,
@@ -129,15 +136,27 @@ pub enum Remedy {
 		locked: LockedNixpkgs,
 	},
 	/// Let `package` win the file collision.
-	Prioritize { scope: Target, package: String },
+	Prioritize {
+		scope: Target,
+		package: String,
+	},
 	/// Rebuild again, building locally whatever a cache cannot serve.
-	Retry { scope: Target, fallback: bool },
+	Retry {
+		scope: Target,
+		fallback: bool,
+	},
 	/// Move files in Home Manager's way aside and rebuild.
-	Backup { scope: Target },
+	Backup {
+		scope: Target,
+	},
 	/// Delete old generations and unreferenced store paths, then rebuild.
-	CollectGarbage { scope: Target },
+	CollectGarbage {
+		scope: Target,
+	},
 	/// Put back the files the failed batch changed.
-	Undo { scope: Target },
+	Undo {
+		scope: Target,
+	},
 	/// Find which package of the failed batch breaks it, by checking
 	/// halves of the batch without switching.
 	Bisect {
@@ -151,6 +170,11 @@ impl Remedy {
 	#[must_use]
 	pub fn label(&self) -> String {
 		match self {
+			Self::MissionWorkaround { scope, enable } => format!(
+				"{}: {} temporary Mission Center 1.2.0 nvtop path fix (Cargo 1.100) and rebuild",
+				scope.label(),
+				if *enable { "Apply" } else { "Remove" }
+			),
 			Self::Allow { changes, .. } => changes
 				.iter()
 				.map(OptionChange::label)
@@ -196,6 +220,16 @@ pub fn remedies(engine: &Engine, failed: &FailedRebuild, context: &RemedyContext
 		out.push(Remedy::Allow { scope, changes });
 	}
 	let culprit = managed_culprit(engine, scope, kind);
+	if matches!(kind, FailureKind::MissionNvtopFetch { package } if package == "mission-center-1.2.0")
+		&& culprit.as_deref() == Some("mission-center")
+		&& !engine.manifest_for(scope).mission_workaround
+		&& !engine.manifest_for(scope).mission_ambiguous
+	{
+		out.push(Remedy::MissionWorkaround {
+			scope,
+			enable: true,
+		});
+	}
 	if let (FailureKind::Removed { message, .. }, Some(from)) = (kind, &culprit)
 		&& let Some(to) = replacement(message)
 	{
@@ -205,8 +239,12 @@ pub fn remedies(engine: &Engine, failed: &FailedRebuild, context: &RemedyContext
 			to,
 		});
 	}
-	if let (FailureKind::BuildFailed { .. } | FailureKind::HashMismatch { .. }, Some(package)) =
-		(kind, &culprit)
+	if let (
+		FailureKind::BuildFailed { .. }
+		| FailureKind::MissionNvtopFetch { .. }
+		| FailureKind::HashMismatch { .. },
+		Some(package),
+	) = (kind, &culprit)
 		&& let Some(locked) = &context.last_good
 	{
 		out.push(Remedy::Pin {
@@ -374,6 +412,32 @@ mod tests {
 			},
 			batch: Vec::new(),
 			activation: crate::Activation::Configuration,
+		}
+	}
+
+	#[test]
+	fn mission_workaround_requires_specific_builder_evidence() {
+		let log = "error: Cannot build 'mission-center-1.2.0.drv'.\nReason: builder failed\n> cargo-1.100.0 magpie/platform-linux/build.rs\n> Cloning into 'nvtop-src'\n> Could not resolve host";
+		let (_dir, engine) = engine(&["mission-center"]);
+		for missing in [
+			"1.2.0",
+			"cargo-1.100.",
+			"magpie",
+			"nvtop-src",
+			"Could not resolve host",
+			"Cloning into",
+			"absent",
+		] {
+			let failure = nixbox_nix::failure::classify(&[log.replace(missing, "other")]).unwrap();
+			let mut run = failed(failure.kind.clone());
+			run.failure = failure;
+			let actions = remedies(&engine, &run, &RemedyContext::default());
+			assert_eq!(
+				actions
+					.iter()
+					.any(|a| matches!(a, Remedy::MissionWorkaround { enable: true, .. })),
+				missing == "absent"
+			);
 		}
 	}
 

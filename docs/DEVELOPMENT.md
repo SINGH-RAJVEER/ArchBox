@@ -207,7 +207,7 @@ A handful of settings in `vm/guest.nix` are what make the guest usable, and none
 `just vm-test` runs two offline KVM guests, one at a time. Pull requests to `dev` and `master` run the same checks. To rerun just one, use `nix build -L --no-link .#checks.x86_64-linux.upgrade` or replace `upgrade` with `cli`.
 
 - `upgrade` starts with legacy Home Manager and NixOS modules. It checks that unsafe imports and changed evaluations block deletion, previews a migration, then tests automatic adoption, package edits and real profile builds.
-- `cli` checks the seeded configuration, package operations, quick installs and flake edits. It drives the TUI in tmux, sets `programs.git.lfs.enable` in `configuration.nix`, checks the value with `nix eval` and unsets it again.
+- `cli` checks the seeded configuration, package operations, quick installs and flake edits. It drives the TUI in tmux, sets `programs.git.lfs.enable` in `configuration.nix`, checks the value with `nix eval` and unsets it again. It also runs a small offline derivation through failure, recovery and removal after a simulated upstream update. This exercises the generated patch and checks that the original configuration is restored without building the full Mission Center application.
 
 The guests use the pinned nixpkgs and preloaded closures. Use `just vm` for an interactive `nixos-rebuild switch` that needs additional downloads.
 

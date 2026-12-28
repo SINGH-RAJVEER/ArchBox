@@ -63,6 +63,11 @@ pub enum PackageMode {
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Manifest {
+	#[serde(default)]
+	pub mission_workaround: bool,
+	/// Inline entries sharing a line or repeated in the list cannot be safely replaced.
+	#[serde(skip)]
+	pub mission_ambiguous: bool,
 	pub packages: BTreeSet<String>,
 	#[serde(default)]
 	pub mode: PackageMode,
@@ -190,6 +195,9 @@ impl Manifest {
 	}
 
 	pub fn remove(&mut self, pname: &str) -> bool {
+		if pname == "mission-center" {
+			self.mission_workaround = false;
+		}
 		self.packages.remove(pname)
 	}
 }
@@ -468,7 +476,21 @@ pub(crate) fn unquote(value: &str) -> String {
 	}
 }
 
+// One list item. Only this exact expression is owned by recovery.
+macro_rules! mission_override {
+	($package:literal) => {
+		concat!("(let p = ", $package, r#"; in if p.version != "1.2.0" then p else p.overrideAttrs (old: { postPatch = (old.postPatch or "") + "\ncase $(cargo --version) in 'cargo 1.100.'*) f=subprojects/magpie/platform-linux/build.rs; if test -f \"$f\" && grep -Fq 'out_dir.push_str(\"/../../native\");' \"$f\"; then substituteInPlace \"$f\" --replace-fail 'out_dir.push_str(\"/../../native\");' 'out_dir.push_str(\"/../../../native\");'; fi;; esac\n"; }))"#)
+	};
+}
+pub(crate) const MISSION: &str = mission_override!("pkgs.mission-center");
+pub(crate) const BARE_MISSION: &str = mission_override!("mission-center");
+
+pub(crate) fn is_mission_override(token: &str) -> bool {
+	matches!(token, MISSION | BARE_MISSION)
+}
+
 fn parse(raw: &str) -> Manifest {
+	let mut mission_workaround = false;
 	let mut packages = BTreeSet::new();
 	let mut mode = PackageMode::Configuration;
 	let mut in_block = false;
@@ -488,18 +510,30 @@ fn parse(raw: &str) -> Manifest {
 		}
 		if in_block && !trimmed.is_empty() && !trimmed.starts_with('#') {
 			let token = trimmed.trim_end_matches(';');
-			if let Some(pname) = token.strip_prefix("pkgs.") {
+			if token == MISSION {
+				mission_workaround = true;
+				packages.insert("mission-center".into());
+			} else if let Some(pname) = token.strip_prefix("pkgs.") {
 				packages.insert(pname.to_string());
 			}
 		}
 	}
-	Manifest { packages, mode }
+	Manifest {
+		packages,
+		mode,
+		mission_ambiguous: false,
+		mission_workaround,
+	}
 }
 
 fn render_packages(manifest: &Manifest, indent: &str) -> String {
 	let mut out = String::new();
 	out.push_str(&format!("{indent}# nixbox:packages:start\n"));
 	for pname in &manifest.packages {
+		if pname == "mission-center" && manifest.mission_workaround {
+			out.push_str(&format!("{indent}{MISSION}\n"));
+			continue;
+		}
 		out.push_str(&format!("{indent}pkgs.{}\n", pname));
 	}
 	out.push_str(&format!("{indent}# nixbox:packages:end\n"));
@@ -1045,6 +1079,20 @@ mod tests {
 			render_home_manager(&m, &FlakeManifest::default()),
 			"# Managed by nixbox. Do not edit by hand.\n{ pkgs, ... }:\n{\n\thome.packages = [\n\t\t# nixbox:packages:start\n\t\tpkgs.fd\n\t\t# nixbox:packages:end\n\t];\n}\n"
 		);
+	}
+
+	#[test]
+	fn mission_workaround_round_trips_in_generated_modules() {
+		let mut manifest = Manifest::default();
+		manifest.add("mission-center");
+		manifest.mission_workaround = true;
+		for home in [true, false] {
+			let rendered = rendered_module(&manifest, &FlakeManifest::default(), home);
+			assert!(rnix::Root::parse(&rendered).errors().is_empty());
+			let loaded = parse(&rendered);
+			assert!(loaded.mission_workaround);
+			assert_eq!(loaded.packages, manifest.packages);
+		}
 	}
 
 	#[test]

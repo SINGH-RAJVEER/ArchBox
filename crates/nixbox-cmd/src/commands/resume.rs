@@ -32,13 +32,15 @@ pub struct ResumeArgs {
 }
 
 pub async fn run(args: &ResumeArgs, global: &GlobalArgs) -> Result<ExitCode> {
-	let Some(saved) = PersistedState::load().filter(|state| !state.is_empty()) else {
+	let saved = PersistedState::load().unwrap_or_default();
+	if args.recovery.is_none() && saved.is_empty() {
 		eprintln!("Nothing to resume.");
 		return Ok(ExitCode::SUCCESS);
 	};
 	if saved.pending_queue.is_empty()
 		&& saved.in_progress.is_none()
 		&& saved.last_error.is_none()
+		&& args.recovery.is_none()
 		&& !args.discard
 	{
 		eprintln!("Nothing to resume.");
@@ -200,16 +202,12 @@ async fn recover(
 		saved.in_progress.is_none(),
 		"An interrupted rebuild is waiting. Run resume first."
 	);
-	let Some(failure) = saved.last_failure.as_ref() else {
-		eprintln!("No recovery actions are available.");
-		return Ok(ExitCode::SUCCESS);
-	};
-	let scope = failure.scope;
+
 	let (mut session, mut events) = nixbox_core::Session::new(engine);
 	session = session
 		.with_escalation(nixbox_core::rebuild::Escalation::Terminal)
 		.with_telemetry(global.telemetry.clone());
-	session.restore();
+	session.load_saved(false);
 	let remedies = session.remedies();
 	if index == 0 {
 		if remedies.is_empty() {
@@ -224,6 +222,16 @@ async fn recover(
 		.into_iter()
 		.nth(index - 1)
 		.ok_or_else(|| anyhow::anyhow!("Recovery action {index} is unavailable."))?;
+	let scope = match &remedy {
+		nixbox_core::failure::Remedy::MissionWorkaround { scope, .. } => *scope,
+		_ => {
+			saved
+				.last_failure
+				.as_ref()
+				.ok_or_else(|| anyhow::anyhow!("No saved failure"))?
+				.scope
+		}
+	};
 	if !crate::apply::confirm(args.apply.yes, scope, &format!("{}?", remedy.label()))? {
 		return Ok(ExitCode::SUCCESS);
 	}

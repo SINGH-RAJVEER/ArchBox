@@ -202,6 +202,33 @@ impl Session {
 		Ok(())
 	}
 
+	pub(super) fn mission_workaround(
+		&mut self,
+		scope: Target,
+		enable: bool,
+	) -> Result<Enqueued, String> {
+		self.ready_to_rebuild()?;
+		self.engine.reload().map_err(|e| format!("{e:#}"))?;
+		if !self
+			.remedies()
+			.contains(&crate::failure::Remedy::MissionWorkaround { scope, enable })
+		{
+			return Err("Mission Center configuration changed".into());
+		}
+		self.engine.manifest_for_mut(scope).mission_workaround = enable;
+		if let Err(error) = self.engine.write_manifest(scope) {
+			self.engine.manifest_for_mut(scope).mission_workaround = !enable;
+			return Err(format!("{error:#}"));
+		}
+		self.rebuild_now(
+			scope,
+			format!(
+				"rebuild {} after changing the Mission Center workaround",
+				scope.label()
+			),
+		)
+	}
+
 	pub(super) fn pin(
 		&mut self,
 		scope: Target,
@@ -308,6 +335,7 @@ impl Session {
 				failed.failure.kind,
 				FailureKind::Other
 					| FailureKind::BuildFailed { .. }
+					| FailureKind::MissionNvtopFetch { .. }
 					| FailureKind::HashMismatch { .. }
 					| FailureKind::Collision { .. }
 			)

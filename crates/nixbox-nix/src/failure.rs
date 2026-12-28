@@ -7,36 +7,65 @@
 
 use crate::nix_log::{store_name, strip_ansi};
 
+const MISSION_FAILURE: &str =
+	"mission-center-1.2.0 failed fetching nvtop-src in magpie (Cargo 1.100)";
+
 /// Why a rebuild failed, as far as its error output tells.
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "kebab-case")]
 pub enum FailureKind {
 	/// nixpkgs refused a package with an unfree license.
-	Unfree { package: String },
+	Unfree {
+		package: String,
+	},
 	/// nixpkgs refused a package marked insecure. `package` is the
 	/// `name-version` that `permittedInsecurePackages` expects.
-	Insecure { package: String },
+	Insecure {
+		package: String,
+	},
 	/// nixpkgs refused a package marked broken.
-	Broken { package: String },
+	Broken {
+		package: String,
+	},
 	/// nixpkgs refused a package that does not support this platform.
-	UnsupportedSystem { package: String },
+	UnsupportedSystem {
+		package: String,
+	},
 	/// An attribute nixpkgs dropped or renamed; it throws with a hint.
-	Removed { attr: String, message: String },
+	Removed {
+		attr: String,
+		message: String,
+	},
 	/// A name that is not in scope, usually a misspelt or vanished package.
-	UndefinedVariable { name: String },
+	UndefinedVariable {
+		name: String,
+	},
 	/// An attribute that does not exist, such as `pkgs.notAPackage`.
-	MissingAttribute { name: String },
+	MissingAttribute {
+		name: String,
+	},
 	/// A module option that does not exist.
-	UnknownOption { option: String },
+	UnknownOption {
+		option: String,
+	},
 	/// A Nix file does not parse.
-	SyntaxError { message: String },
+	SyntaxError {
+		message: String,
+	},
 	/// Evaluation loops on itself.
 	InfiniteRecursion,
 	/// A derivation's builder exited with an error. `package` is its
 	/// `name-version`.
-	BuildFailed { package: String },
+	BuildFailed {
+		package: String,
+	},
+	MissionNvtopFetch {
+		package: String,
+	},
 	/// A fixed-output derivation fetched something other than its hash.
-	HashMismatch { package: String },
+	HashMismatch {
+		package: String,
+	},
 	/// Two packages put a file at the same path.
 	Collision {
 		path: String,
@@ -45,7 +74,9 @@ pub enum FailureKind {
 		owners: Vec<String>,
 	},
 	/// Home Manager would overwrite a file it does not manage.
-	FileInTheWay { path: String },
+	FileInTheWay {
+		path: String,
+	},
 	/// A download or substituter could not be reached.
 	Network,
 	/// The disk the store lives on is full.
@@ -72,6 +103,7 @@ impl FailureKind {
 			| Self::Broken { package }
 			| Self::UnsupportedSystem { package }
 			| Self::BuildFailed { package }
+			| Self::MissionNvtopFetch { package }
 			| Self::HashMismatch { package } => Some(package),
 			Self::Removed { attr, .. } => Some(attr),
 			Self::UndefinedVariable { name } | Self::MissingAttribute { name } => Some(name),
@@ -153,6 +185,19 @@ fn classify_builder(reason: &str) -> Option<RebuildFailure> {
 		});
 	}
 	let package = store_name(drv).to_string();
+	if package == "mission-center-1.2.0"
+		&& reason.contains("magpie/platform-linux/build.rs")
+		&& reason.contains("nvtop-src")
+		&& (reason.contains("cargo-1.100.") || reason.contains("cargo 1.100."))
+		&& (reason.contains("Could not resolve host")
+			|| reason.contains("Temporary failure in name resolution"))
+		&& (reason.contains("git clone") || reason.contains("Cloning into"))
+	{
+		return Some(RebuildFailure {
+			summary: MISSION_FAILURE.into(),
+			kind: FailureKind::MissionNvtopFetch { package },
+		});
+	}
 	Some(RebuildFailure {
 		summary: format!("{package} failed to build"),
 		kind: FailureKind::BuildFailed { package },

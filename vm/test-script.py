@@ -472,3 +472,6 @@ with subtest("profile setup and teardown move the main file's packages"):
 	machine.fail("test -e /home/tester/.config/nixos/nixbox-system-profile.nix")
 	assert declares("hello"), main_config()
 	nixbox("remove hello --no-rebuild --yes")
+
+with subtest("a matching builder failure offers a reversible Mission Center workaround"):
+	machine.succeed("su -l tester -c 'bash /etc/nixbox-workaround-test'", timeout=300)
