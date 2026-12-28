@@ -17,8 +17,8 @@ test-util = []
 telemetry-receiver = ["dep:axum", "dep:rusqlite"]
 
 [dependencies]
-nixbox-config = { path = "../nixbox-config", version = "0.6.0" }
-nixbox-nix = { path = "../nixbox-nix", version = "0.6.0" }
+nixbox-config = { path = "../nixbox-config", version = "=0.6.1-nightly.20261228T135535Z.204" }
+nixbox-nix = { path = "../nixbox-nix", version = "=0.6.1-nightly.20261228T135535Z.204" }
 anyhow = { workspace = true }
 directories = { workspace = true }
 serde = { workspace = true }

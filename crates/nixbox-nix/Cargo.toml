@@ -20,7 +20,7 @@ tokio = { workspace = true }
 tracing = { workspace = true }
 libc = { workspace = true }
 directories = { workspace = true }
-nixbox-config = { path = "../nixbox-config", version = "0.6.0" }
+nixbox-config = { path = "../nixbox-config", version = "=0.6.1-nightly.20261228T135535Z.204" }
 rnix = "0.14"
 rowan = "0.16"
 
