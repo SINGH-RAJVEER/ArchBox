@@ -50,7 +50,11 @@ jobs:
       display_version: ${{ steps.version.outputs.display_version }}
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.2
+      # All CI Python scripts use only the standard library.
+      - &setup-uv
+        uses: astral-sh/setup-uv@v10.4.2
+        with:
+          enable-cache: false
       - name: Select version
         id: version
         env:
@@ -83,10 +87,11 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10.4.2
+      - *setup-uv
       - name: Test release versioning
         run: uv run --no-project python -m unittest discover -s scripts -p 'test_*.py'
-      - name: Apply release version
+      - &apply-version
+        name: Apply release version
         env:
           RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
           RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
@@ -171,12 +176,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10.4.2
-      - name: Apply release version
-        env:
-          RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
+      - *setup-uv
+      - *apply-version
 
       - name: Install the graphics stack
         run: |
@@ -212,12 +213,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10.4.2
-      - name: Apply release version
-        env:
-          RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
+      - *setup-uv
+      - *apply-version
 
       - name: Install Nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
@@ -246,12 +243,8 @@ jobs:
       CACHIX_AUTH_TOKEN: ${{ secrets.CACHIX_AUTH_TOKEN }}
     steps:
       - uses: actions/checkout@v7
-      - uses: astral-sh/setup-uv@v10.4.2
-      - name: Apply release version
-        env:
-          RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
+      - *setup-uv
+      - *apply-version
       - name: Install Nix
         uses: cachix/install-nix-action@f0447bf06aa65bf41cbcb8dc59be1676534b620c # v32.1.1
       - name: Use the NixBox binary cache
@@ -270,16 +263,15 @@ jobs:
           set -euo pipefail
           interfaces=(nixbox-tui nixbox-cli)
           if [[ "$NIX_SYSTEM" == *-linux ]]; then interfaces+=(nixbox); fi
+          suffix=""
+          if [[ "$RELEASE_CHANNEL" == nightly ]]; then suffix=-nightly; fi
           for interface in "${interfaces[@]}"; do
-            output="$interface"
-            if [[ "$RELEASE_CHANNEL" == nightly ]]; then output="$interface-nightly"; fi
+            output="$interface$suffix"
             nix build --accept-flake-config --no-link --print-build-logs \
               ".#packages.$NIX_SYSTEM.$output" \
               ".#checks.$NIX_SYSTEM.$output"
           done
-          output=nixbox-cli
-          if [[ "$RELEASE_CHANNEL" == nightly ]]; then output=nixbox-cli-nightly; fi
-          test "$(nix run --accept-flake-config ".#$output" -- --version)" = "nixbox-cli $DISPLAY_VERSION"
+          test "$(nix run --accept-flake-config ".#nixbox-cli$suffix" -- --version)" = "nixbox-cli $DISPLAY_VERSION"
       - name: Explain read-only cache access
         if: github.event_name == 'push' && env.CACHIX_AUTH_TOKEN == ''
         run: echo 'Set the CACHIX_AUTH_TOKEN repository secret to enable binary cache uploads.'
@@ -296,19 +288,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7
 
-      - uses: astral-sh/setup-uv@v10.4.2
-      - name: Apply release version
-        env:
-          RELEASE_CHANNEL: ${{ needs.prepare.outputs.channel }}
-          RELEASE_VERSION: ${{ needs.prepare.outputs.version }}
-        run: uv run scripts/version.py "--$RELEASE_CHANNEL" --version "$RELEASE_VERSION"
-
-      - name: Install the graphics stack
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y pkg-config libfontconfig-dev libfreetype-dev \
-            libwayland-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev \
-            libx11-xcb-dev libxcb1-dev libvulkan-dev
+      - *setup-uv
+      - *apply-version
 
       - name: Install Rust
         uses: dtolnay/rust-toolchain@stable
